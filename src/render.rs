@@ -226,7 +226,6 @@ pub fn render_statusline(settings: &Settings, input: &StatusInput, input_json: &
 
     let ctx = RenderContext {
         input,
-        input_json,
         custom_results: &custom_results,
     };
 
