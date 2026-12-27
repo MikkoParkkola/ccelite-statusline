@@ -283,7 +283,7 @@ fn sort_and_dedup(items: &mut Vec<FeedEntry>) {
             return false;
         }
         match (a.timestamp, b.timestamp) {
-            (Some(ta), Some(tb)) => (ta - tb).num_hours().unsigned_abs() < 1,
+            (Some(ta), Some(tb)) => (ta - tb).as_hours().unsigned_abs() < 1,
             _ => true,
         }
     });
@@ -308,7 +308,7 @@ fn format_display_time(entry: &FeedEntry, tz: &TimeZone) -> String {
     entry
         .shown_at
         .or(entry.timestamp)
-        .map(|dt| format!("[{}]", dt.to_zoned(tz.clone()).strftime("%H:%M")))
+        .map(|dt| format!("[{}]", dt.to_zoned_datetime(tz.clone()).strftime("%H:%M")))
         .unwrap_or_default()
 }
 
