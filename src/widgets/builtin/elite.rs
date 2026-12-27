@@ -600,9 +600,9 @@ pub fn render_recent_fails() -> Option<String> {
                         }
                         // ISO string fallback
                         if let Some(s) = ts.as_str()
-                            && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s)
+                            && let Ok(dt) = s.parse::<jiff::Timestamp>()
                         {
-                            return dt.timestamp() as u64 >= one_hour_ago;
+                            return dt.as_second() as u64 >= one_hour_ago;
                         }
                     }
                 }
