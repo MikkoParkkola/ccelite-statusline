@@ -9,8 +9,8 @@
 //! Items older than 24 hours are filtered out at parse time.
 
 use crate::types::WidgetItem;
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use std::sync::RwLock;
 use std::time::SystemTime;
 use unicode_width::UnicodeWidthChar;
@@ -30,7 +30,7 @@ const NO_RECENT_ITEMS: &str = "No recent feed items";
 static FEED_CACHE: RwLock<Option<(SystemTime, FeedData)>> = RwLock::new(None);
 
 /// Timezone cache — populated once per process, never changes.
-static TIMEZONE: std::sync::OnceLock<Tz> = std::sync::OnceLock::new();
+static TIMEZONE: std::sync::OnceLock<TimeZone> = std::sync::OnceLock::new();
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -42,9 +42,9 @@ struct FeedData {
 #[derive(Debug, Clone)]
 struct FeedEntry {
     /// When the event occurred / was created (ISO-8601).
-    timestamp: Option<DateTime<Utc>>,
+    timestamp: Option<Timestamp>,
     /// When the item was first shown to the user.
-    shown_at: Option<DateTime<Utc>>,
+    shown_at: Option<Timestamp>,
     /// Emoji icon.
     icon: String,
     /// Display text.
@@ -187,7 +187,7 @@ fn try_json_file() -> Option<FeedData> {
 
 fn parse_feed_items(json: &serde_json::Value) -> Option<FeedData> {
     let items_arr = json.get("items").and_then(|a| a.as_array())?;
-    let cutoff = Utc::now() - chrono::Duration::seconds(MAX_ITEM_AGE_SECS);
+    let cutoff = Timestamp::now() - SignedDuration::from_secs(MAX_ITEM_AGE_SECS);
 
     let mut items: Vec<FeedEntry> = items_arr
         .iter()
@@ -203,7 +203,7 @@ fn parse_feed_items(json: &serde_json::Value) -> Option<FeedData> {
 ///
 /// The `_global_cutoff` parameter (derived from `MAX_ITEM_AGE_SECS`) is the
 /// floor: a per-item `ttl_seconds` field may impose a shorter deadline.
-fn parse_single_item(v: &serde_json::Value, _global_cutoff: DateTime<Utc>) -> Option<FeedEntry> {
+fn parse_single_item(v: &serde_json::Value, _global_cutoff: Timestamp) -> Option<FeedEntry> {
     let text = v
         .get("text")
         .and_then(|t| t.as_str())
@@ -225,8 +225,8 @@ fn parse_single_item(v: &serde_json::Value, _global_cutoff: DateTime<Utc>) -> Op
         .get("ttl_seconds")
         .and_then(|t| t.as_i64())
         .unwrap_or(MAX_ITEM_AGE_SECS);
-    let item_cutoff = Utc::now() - chrono::Duration::seconds(max_age);
-    if effective_time < item_cutoff {
+    // Ages are compared, not dates: a date that far back may not exist.
+    if Timestamp::now().duration_since(effective_time) > SignedDuration::from_secs(max_age) {
         return None;
     }
 
@@ -252,11 +252,10 @@ fn parse_single_item(v: &serde_json::Value, _global_cutoff: DateTime<Utc>) -> Op
     })
 }
 
-fn parse_datetime(v: &serde_json::Value, key: &str) -> Option<DateTime<Utc>> {
+fn parse_datetime(v: &serde_json::Value, key: &str) -> Option<Timestamp> {
     v.get(key)
         .and_then(|t| t.as_str())
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| dt.with_timezone(&Utc))
+        .and_then(|s| s.parse().ok())
 }
 
 /// Derive display priority from explicit field or from urgency × importance.
@@ -294,7 +293,7 @@ fn sort_and_dedup(items: &mut Vec<FeedEntry>) {
 
 fn format_entry(entry: &FeedEntry, max_width: usize) -> String {
     let tz = load_timezone();
-    let display_time = format_display_time(entry, &tz);
+    let display_time = format_display_time(entry, tz);
     let text_with_rel = format_text_with_relative(entry);
     let full = compose_line(&display_time, &entry.icon, &text_with_rel);
 
@@ -305,11 +304,11 @@ fn format_entry(entry: &FeedEntry, max_width: usize) -> String {
     }
 }
 
-fn format_display_time(entry: &FeedEntry, tz: &Tz) -> String {
+fn format_display_time(entry: &FeedEntry, tz: &TimeZone) -> String {
     entry
         .shown_at
         .or(entry.timestamp)
-        .map(|dt| format!("[{}]", dt.with_timezone(tz).format("%H:%M")))
+        .map(|dt| format!("[{}]", dt.to_zoned(tz.clone()).strftime("%H:%M")))
         .unwrap_or_default()
 }
 
@@ -335,8 +334,8 @@ fn compose_line(display_time: &str, icon: &str, text: &str) -> String {
     format!("{}{}", prefix, text)
 }
 
-fn format_relative_time(dt: DateTime<Utc>) -> String {
-    let secs = Utc::now().signed_duration_since(dt).num_seconds();
+fn format_relative_time(dt: Timestamp) -> String {
+    let secs = Timestamp::now().duration_since(dt).as_secs();
     if secs < 0 {
         format_future((-secs) as u64)
     } else {
@@ -388,15 +387,20 @@ fn truncate_to_width(s: &str, max_width: usize) -> String {
 
 // ── Timezone ───────────────────────────────────────────────────────────
 
-fn load_timezone() -> Tz {
-    *TIMEZONE.get_or_init(|| {
+fn load_timezone() -> &'static TimeZone {
+    TIMEZONE.get_or_init(|| {
         try_location_cache_tz()
-            .or_else(|| std::env::var("TZ").ok().and_then(|s| s.parse().ok()))
-            .unwrap_or(chrono_tz::Europe::Amsterdam)
+            .or_else(|| {
+                std::env::var("TZ")
+                    .ok()
+                    .and_then(|s| TimeZone::get(&s).ok())
+            })
+            .or_else(|| TimeZone::get("Europe/Amsterdam").ok())
+            .unwrap_or(TimeZone::UTC)
     })
 }
 
-fn try_location_cache_tz() -> Option<Tz> {
+fn try_location_cache_tz() -> Option<TimeZone> {
     let path = dirs::home_dir()?
         .join(".config")
         .join("ccstatusline")
@@ -405,7 +409,7 @@ fn try_location_cache_tz() -> Option<Tz> {
     let json: serde_json::Value = serde_json::from_str(&content).ok()?;
     json.get("timezone")
         .and_then(|t| t.as_str())
-        .and_then(|s| s.parse().ok())
+        .and_then(|s| TimeZone::get(s).ok())
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
@@ -413,14 +417,13 @@ fn try_location_cache_tz() -> Option<Tz> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Duration, Utc};
 
     fn make_item(text: &str, age_secs: i64, urgency: i64, importance: i64) -> serde_json::Value {
-        let ts = Utc::now() - Duration::seconds(age_secs);
+        let ts = Timestamp::now() - SignedDuration::from_secs(age_secs);
         serde_json::json!({
             "text": text,
-            "timestamp": ts.to_rfc3339(),
-            "shown_at": ts.to_rfc3339(),
+            "timestamp": ts.to_string(),
+            "shown_at": ts.to_string(),
             "icon": "🔴",
             "urgency": urgency,
             "importance": importance,
@@ -434,7 +437,7 @@ mod tests {
     fn parse_single_item_fresh_item_is_accepted() {
         // GIVEN: an item 1 hour old
         let v = make_item("Fresh alert", 3600, 5, 5);
-        let cutoff = Utc::now() - Duration::seconds(MAX_ITEM_AGE_SECS);
+        let cutoff = Timestamp::now() - SignedDuration::from_secs(MAX_ITEM_AGE_SECS);
         // WHEN: parsed
         let result = parse_single_item(&v, cutoff);
         // THEN: accepted
@@ -445,7 +448,7 @@ mod tests {
     fn parse_single_item_stale_item_is_rejected() {
         // GIVEN: an item 25 hours old (beyond the 24h cutoff)
         let v = make_item("Old alert", 25 * 3600, 10, 10);
-        let cutoff = Utc::now() - Duration::seconds(MAX_ITEM_AGE_SECS);
+        let cutoff = Timestamp::now() - SignedDuration::from_secs(MAX_ITEM_AGE_SECS);
         // WHEN: parsed
         let result = parse_single_item(&v, cutoff);
         // THEN: filtered out
@@ -455,8 +458,8 @@ mod tests {
     #[test]
     fn parse_single_item_blank_text_is_rejected() {
         // GIVEN: an item with empty text
-        let v = serde_json::json!({ "text": "", "timestamp": Utc::now().to_rfc3339() });
-        let cutoff = Utc::now() - Duration::seconds(MAX_ITEM_AGE_SECS);
+        let v = serde_json::json!({ "text": "", "timestamp": Timestamp::now().to_string() });
+        let cutoff = Timestamp::now() - SignedDuration::from_secs(MAX_ITEM_AGE_SECS);
         // WHEN: parsed
         let result = parse_single_item(&v, cutoff);
         // THEN: rejected
@@ -467,7 +470,7 @@ mod tests {
     fn parse_single_item_no_timestamp_is_rejected() {
         // GIVEN: item with text but no timestamp (effective_time = None -> stale)
         let v = serde_json::json!({ "text": "No timestamp" });
-        let cutoff = Utc::now() - Duration::seconds(MAX_ITEM_AGE_SECS);
+        let cutoff = Timestamp::now() - SignedDuration::from_secs(MAX_ITEM_AGE_SECS);
         // WHEN: parsed
         let result = parse_single_item(&v, cutoff);
         // THEN: rejected (no effective_time)
@@ -478,7 +481,7 @@ mod tests {
     fn parse_single_item_priority_derived_from_urgency_importance() {
         // GIVEN: item with urgency=8, importance=9
         let v = make_item("Alert", 60, 8, 9);
-        let cutoff = Utc::now() - Duration::seconds(MAX_ITEM_AGE_SECS);
+        let cutoff = Timestamp::now() - SignedDuration::from_secs(MAX_ITEM_AGE_SECS);
         // WHEN: parsed
         let entry = parse_single_item(&v, cutoff).unwrap();
         // THEN: priority = 72
@@ -488,17 +491,17 @@ mod tests {
     #[test]
     fn parse_single_item_explicit_priority_overrides_urgency() {
         // GIVEN: item with explicit priority=99 and urgency/importance that would give 50
-        let ts = Utc::now() - Duration::seconds(60);
+        let ts = Timestamp::now() - SignedDuration::from_secs(60);
         let v = serde_json::json!({
             "text": "High priority",
-            "timestamp": ts.to_rfc3339(),
-            "shown_at": ts.to_rfc3339(),
+            "timestamp": ts.to_string(),
+            "shown_at": ts.to_string(),
             "priority": 99,
             "urgency": 5,
             "importance": 10,
             "source": "test"
         });
-        let cutoff = Utc::now() - Duration::seconds(MAX_ITEM_AGE_SECS);
+        let cutoff = Timestamp::now() - SignedDuration::from_secs(MAX_ITEM_AGE_SECS);
         // WHEN: parsed
         let entry = parse_single_item(&v, cutoff).unwrap();
         // THEN: explicit priority wins
@@ -509,18 +512,18 @@ mod tests {
     fn parse_single_item_respects_per_item_ttl() {
         // GIVEN: a health alert 10 minutes old (600s) with ttl_seconds=300
         // — it is within the global 24h window but beyond its own 5-min TTL.
-        let ts = Utc::now() - Duration::seconds(600);
+        let ts = Timestamp::now() - SignedDuration::from_secs(600);
         let v = serde_json::json!({
             "text": "CRITICAL: SurrealDB unreachable!",
-            "timestamp": ts.to_rfc3339(),
-            "shown_at": ts.to_rfc3339(),
+            "timestamp": ts.to_string(),
+            "shown_at": ts.to_string(),
             "icon": "🔴",
             "urgency": 10,
             "importance": 10,
             "source": "system_health",
             "ttl_seconds": 300
         });
-        let cutoff = Utc::now() - Duration::seconds(MAX_ITEM_AGE_SECS);
+        let cutoff = Timestamp::now() - SignedDuration::from_secs(MAX_ITEM_AGE_SECS);
         // WHEN: parsed with the global 24h cutoff
         let result = parse_single_item(&v, cutoff);
         // THEN: filtered out because 600s > per-item ttl_seconds=300
@@ -575,19 +578,19 @@ mod tests {
     #[test]
     fn sort_and_dedup_orders_newest_first() {
         // GIVEN: items with different shown_at times
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut items = vec![
             FeedEntry {
-                timestamp: Some(now - Duration::hours(2)),
-                shown_at: Some(now - Duration::hours(2)),
+                timestamp: Some(now - SignedDuration::from_hours(2)),
+                shown_at: Some(now - SignedDuration::from_hours(2)),
                 icon: String::new(),
                 text: "Older".into(),
                 priority: 50,
                 source: String::new(),
             },
             FeedEntry {
-                timestamp: Some(now - Duration::minutes(30)),
-                shown_at: Some(now - Duration::minutes(30)),
+                timestamp: Some(now - SignedDuration::from_mins(30)),
+                shown_at: Some(now - SignedDuration::from_mins(30)),
                 icon: String::new(),
                 text: "Newer".into(),
                 priority: 50,
@@ -604,19 +607,19 @@ mod tests {
     #[test]
     fn sort_and_dedup_removes_same_text_within_one_hour() {
         // GIVEN: two items with identical text 30 minutes apart
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut items = vec![
             FeedEntry {
-                timestamp: Some(now - Duration::minutes(10)),
-                shown_at: Some(now - Duration::minutes(10)),
+                timestamp: Some(now - SignedDuration::from_mins(10)),
+                shown_at: Some(now - SignedDuration::from_mins(10)),
                 icon: String::new(),
                 text: "Duplicate alert".into(),
                 priority: 50,
                 source: String::new(),
             },
             FeedEntry {
-                timestamp: Some(now - Duration::minutes(40)),
-                shown_at: Some(now - Duration::minutes(40)),
+                timestamp: Some(now - SignedDuration::from_mins(40)),
+                shown_at: Some(now - SignedDuration::from_mins(40)),
                 icon: String::new(),
                 text: "Duplicate alert".into(),
                 priority: 50,
@@ -634,7 +637,7 @@ mod tests {
     #[test]
     fn format_relative_time_past_minutes() {
         // GIVEN: event 90 seconds ago
-        let dt = Utc::now() - Duration::seconds(90);
+        let dt = Timestamp::now() - SignedDuration::from_secs(90);
         // WHEN: formatted
         let result = format_relative_time(dt);
         // THEN: "1m ago"
@@ -644,7 +647,7 @@ mod tests {
     #[test]
     fn format_relative_time_past_hours() {
         // GIVEN: event 3.5 hours ago
-        let dt = Utc::now() - Duration::seconds(3 * 3600 + 1800);
+        let dt = Timestamp::now() - SignedDuration::from_secs(3 * 3600 + 1800);
         // WHEN: formatted
         let result = format_relative_time(dt);
         // THEN: "3h ago"
@@ -654,7 +657,7 @@ mod tests {
     #[test]
     fn format_relative_time_past_days() {
         // GIVEN: event 2 days ago
-        let dt = Utc::now() - Duration::hours(48);
+        let dt = Timestamp::now() - SignedDuration::from_hours(48);
         // WHEN: formatted
         let result = format_relative_time(dt);
         // THEN: "2d ago"
@@ -663,7 +666,7 @@ mod tests {
 
     #[test]
     fn format_relative_time_future_minutes() {
-        let dt = chrono::Utc::now() + chrono::Duration::minutes(5);
+        let dt = Timestamp::now() + SignedDuration::from_mins(5);
         let result = format_relative_time(dt);
         assert!(
             result.starts_with("in "),
@@ -678,11 +681,30 @@ mod tests {
     #[test]
     fn format_relative_time_just_now() {
         // GIVEN: event 10 seconds ago
-        let dt = Utc::now() - Duration::seconds(10);
+        let dt = Timestamp::now() - SignedDuration::from_secs(10);
         // WHEN: formatted
         let result = format_relative_time(dt);
         // THEN: "just now"
         assert_eq!(result, "just now");
+    }
+
+    #[test]
+    fn an_item_may_live_for_ever() {
+        let mut item = make_item("stays", 60, 5, 5);
+        item["ttl_seconds"] = i64::MAX.into();
+        assert!(parse_single_item(&item, Timestamp::now()).is_some());
+    }
+
+    #[test]
+    fn a_time_with_an_offset_is_shown_in_the_zone() {
+        let json = serde_json::json!({ "timestamp": "2026-07-01T10:30:00-04:00" });
+        let entry = FeedEntry {
+            shown_at: None,
+            timestamp: parse_datetime(&json, "timestamp"),
+            ..parse_single_item(&make_item("x", 60, 5, 5), Timestamp::now()).expect("an item")
+        };
+        let zone = TimeZone::get("Europe/Amsterdam").expect("the system knows the zone");
+        assert_eq!(format_display_time(&entry, &zone), "[16:30]");
     }
 
     // ── truncate_to_width ──────────────────────────────────────────────
