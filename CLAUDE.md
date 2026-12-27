@@ -44,8 +44,7 @@ error (`install.sh:1-20`).
 - **src/config.rs** reads `~/.config/ccstatusline/settings.json`, or returns
   defaults when the file is absent. Nothing is ever written.
 - **src/types.rs** holds the input schema from Claude Code, the settings schema
-  and colour parsing (named colours and `hex:RRGGBB`; the 256-colour variant
-  exists but `Color::parse` never produces it).
+  and colour parsing (named colours and `hex:RRGGBB`).
 - **src/render.rs** pre-renders every widget, lines up merge groups by column,
   applies powerline separators between colour groups, and clips each line to the
   detected terminal width (`$COLUMNS`, then `ioctl` on `/dev/tty`).
@@ -61,7 +60,7 @@ error (`install.sh:1-20`).
   the five are named in the guard test at `src/widgets/mod.rs:222-243`).
   `UNIMPLEMENTED` in `src/widgets/mod.rs` lists the known gaps, and a test fails
   when a shipped config gains a type outside that list.
-- **Several settings keys parse but are dead**: `flexMode`, `compactThreshold`,
+- **Several settings keys are accepted but ignored**: `flexMode`, `compactThreshold`,
   `colorLevel`, `defaultSeparator`, `inheritSeparatorColors`, per-widget
   `padding`, and every `powerline` field except `enabled` and `separators[0]`.
   Widgets of type `separator` and `flex-separator` are filtered out before

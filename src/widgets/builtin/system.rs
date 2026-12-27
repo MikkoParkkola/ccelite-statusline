@@ -90,6 +90,7 @@ pub fn render_cpu() -> Option<String> {
 }
 
 /// Get number of CPU cores
+#[cfg(target_os = "macos")]
 fn num_cpus() -> usize {
     std::thread::available_parallelism()
         .map(|p| p.get())
@@ -142,6 +143,7 @@ pub fn render_memory_percent() -> Option<String> {
     Some("?".to_string())
 }
 
+#[cfg(target_os = "macos")]
 fn extract_number(line: &str) -> Option<u64> {
     line.split_whitespace()
         .filter_map(|s| s.trim_end_matches('.').parse().ok())

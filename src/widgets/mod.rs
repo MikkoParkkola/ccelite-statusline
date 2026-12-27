@@ -16,7 +16,6 @@ pub use custom_command::execute_custom_commands;
 /// Context for rendering widgets
 pub struct RenderContext<'a> {
     pub input: &'a StatusInput,
-    pub input_json: &'a str,
     pub custom_results: &'a HashMap<String, String>,
 }
 
@@ -198,7 +197,6 @@ mod dispatch_tests {
         let custom_results = HashMap::new();
         let ctx = RenderContext {
             input: &input,
-            input_json: "{}",
             custom_results: &custom_results,
         };
 
@@ -225,7 +223,6 @@ mod dispatch_tests {
         let custom_results = HashMap::new();
         let ctx = RenderContext {
             input: &input,
-            input_json: "{}",
             custom_results: &custom_results,
         };
 
