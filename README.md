@@ -1,7 +1,7 @@
 # ccelite-statusline
 
-A status line renderer for the Claude Code CLI, written in Rust. It reads one
-line of JSON from standard input, renders one or more status lines, and exits.
+A status line renderer for the Claude Code CLI, written in Rust. It reads a
+JSON object from standard input, renders one or more status lines, and exits.
 
 This repository started as a fork of
 [sirmalloc/ccstatusline](https://github.com/sirmalloc/ccstatusline) and has since
@@ -41,9 +41,19 @@ echo '{"model":{"id":"claude-sonnet-4-5[1m]"},"workspace":{"current_dir":"/tmp"}
   | ./target/release/ccstatusline
 ```
 
-There are no command line flags or subcommands. If standard input is a terminal,
-or the first line is empty, the program renders from an empty payload rather than
-waiting (`src/main.rs:19-56`).
+There are no command line flags or subcommands.
+
+The payload is the JSON object that standard input starts with. It may span
+several lines, and it is drawn as soon as it is whole, without waiting for the
+pipe to close. Whatever follows it is ignored. The program waits at most one
+second for the object, so a pipe that stays open and silent cannot hang it
+(`src/main.rs`).
+
+If standard input is a terminal, the program renders from an empty payload at
+once. Input that does not start with a whole JSON object never causes an error:
+its first line is handed to `custom-command` widgets as it is (an empty payload
+if that line is blank or unfinished), and the built-in widgets draw as for an
+empty payload.
 
 ## Configuration
 
