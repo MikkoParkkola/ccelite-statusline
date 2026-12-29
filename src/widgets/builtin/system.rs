@@ -11,8 +11,10 @@ pub fn render_git_branch() -> Option<String> {
 
     if output.status.success() {
         let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if branch.len() > 20 {
-            Some(format!("{}...", &branch[..17]))
+        // Counted and cut in letters: a byte offset can fall inside one and panic.
+        if branch.chars().count() > 20 {
+            let start: String = branch.chars().take(17).collect();
+            Some(format!("{start}..."))
         } else {
             Some(branch)
         }
