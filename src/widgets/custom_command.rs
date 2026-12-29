@@ -41,14 +41,26 @@ pub fn execute_custom_commands(
         .spawn()
         .ok()?;
 
-    // Write input to stdin
+    // The time limit counts from here, so it covers the writing too
+    let timeout = Duration::from_millis(timeout_ms);
+    let start = Instant::now();
+
+    // Write input from a thread: a command that does not read blocks the write
+    // once the pipe is full. The thread is never joined, so it cannot hold up
+    // the time limit.
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input_json.as_bytes());
+        let input = input_json.as_bytes().to_vec();
+        let writer = thread::Builder::new().spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+        if writer.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
     }
 
     // Poll with timeout
-    let timeout = Duration::from_millis(timeout_ms);
-    let start = Instant::now();
     let poll_interval = Duration::from_millis(10);
 
     loop {
@@ -129,5 +141,22 @@ mod tests {
         let result = execute_custom_commands("/bin/echo hello", "", 1000, false);
         assert!(result.is_some());
         assert_eq!(result.unwrap(), "hello");
+    }
+
+    #[test]
+    fn a_command_that_does_not_read_is_stopped_in_time() {
+        // Far more than a pipe holds
+        let input = "a".repeat(1024 * 1024);
+        let start = Instant::now();
+        let result = execute_custom_commands("/bin/sleep 5", &input, 200, false);
+        assert_eq!(result, None);
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_command_that_reads_gets_the_whole_input() {
+        let input = "a".repeat(40_000);
+        let result = execute_custom_commands("/bin/cat", &input, 5000, false);
+        assert_eq!(result, Some(input));
     }
 }
