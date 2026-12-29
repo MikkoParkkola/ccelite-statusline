@@ -278,15 +278,24 @@ fn sort_and_dedup(items: &mut Vec<FeedEntry>) {
         sb.cmp(&sa).then_with(|| b.priority.cmp(&a.priority))
     });
 
-    items.dedup_by(|a, b| {
-        if a.text != b.text {
-            return false;
+    let mut kept: Vec<FeedEntry> = Vec::with_capacity(items.len());
+    for item in items.drain(..) {
+        if !kept.iter().any(|earlier| is_repeat(&item, earlier)) {
+            kept.push(item);
         }
-        match (a.timestamp, b.timestamp) {
-            (Some(ta), Some(tb)) => (ta - tb).as_hours().unsigned_abs() < 1,
-            _ => true,
-        }
-    });
+    }
+    *items = kept;
+}
+
+/// Same text, and less than an hour apart where both have a `timestamp`.
+fn is_repeat(a: &FeedEntry, b: &FeedEntry) -> bool {
+    if a.text != b.text {
+        return false;
+    }
+    match (a.timestamp, b.timestamp) {
+        (Some(ta), Some(tb)) => (ta - tb).as_hours().unsigned_abs() < 1,
+        _ => true,
+    }
 }
 
 // ── Formatting ─────────────────────────────────────────────────────────
@@ -630,6 +639,32 @@ mod tests {
         sort_and_dedup(&mut items);
         // THEN: only one survives
         assert_eq!(items.len(), 1);
+    }
+
+    #[test]
+    fn a_repeat_with_another_item_between_is_removed() {
+        let newest = make_item("A", 5 * 60, 5, 5);
+        let json = serde_json::json!({
+            "items": [newest, make_item("B", 10 * 60, 5, 5), make_item("A", 15 * 60, 5, 5)]
+        });
+        let items = parse_feed_items(&json).expect("a feed").items;
+        let texts: Vec<&str> = items.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, ["A", "B"]);
+        assert_eq!(items[0].timestamp, parse_datetime(&newest, "timestamp"));
+    }
+
+    #[test]
+    fn a_repeat_after_an_hour_stays() {
+        let json = serde_json::json!({
+            "items": [
+                make_item("A", 5 * 60, 5, 5),
+                make_item("B", 65 * 60, 5, 5),
+                make_item("A", 125 * 60, 5, 5),
+            ]
+        });
+        let items = parse_feed_items(&json).expect("a feed").items;
+        let texts: Vec<&str> = items.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, ["A", "B", "A"]);
     }
 
     // ── format_relative_time ───────────────────────────────────────────
