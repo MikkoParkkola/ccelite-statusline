@@ -138,6 +138,11 @@ impl Color {
         if s.starts_with("hex:") {
             let hex = s.strip_prefix("hex:")?;
             if hex.len() == 6 {
+                // Checked first: slicing inside a letter of several bytes panics,
+                // and from_str_radix accepts a leading `+`.
+                if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
                 let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
                 let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
                 let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
