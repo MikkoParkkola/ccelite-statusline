@@ -12,24 +12,47 @@ pub fn render_model(input: &StatusInput) -> Option<String> {
 
     // Shorten common model names — extract version from ID
     let short = if name.contains("opus") {
-        if name.contains("4-5") || name.contains("4.5") {
-            "Opus 4.5"
-        } else {
-            "Opus 4.6"
-        }
+        family_with_version(name, "opus", "Opus")
     } else if name.contains("sonnet") {
-        if name.contains("4-5") || name.contains("4.5") {
-            "Sonnet 4.5"
-        } else {
-            "Sonnet 4.6"
-        }
+        family_with_version(name, "sonnet", "Sonnet")
     } else if name.contains("haiku") {
-        "Haiku"
+        "Haiku".to_string()
     } else {
-        name.as_str()
+        name.clone()
     };
 
-    Some(short.to_string())
+    Some(short)
+}
+
+/// `label` with the version read from `name`: the one or two numbers of at most
+/// two digits that follow `family`. A longer number, such as a date, ends it.
+fn family_with_version(name: &str, family: &str, label: &str) -> String {
+    let mut rest = name.split_once(family).map_or("", |(_, after)| after);
+    let mut numbers = Vec::new();
+
+    while numbers.len() < 2 {
+        let tail = rest.strip_prefix(['-', '.', ' ']).unwrap_or(rest);
+        let end = tail
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(tail.len());
+        let (word, after) = tail.split_at(end);
+        if !matches!(word.len(), 1 | 2) || !word.bytes().all(|b| b.is_ascii_digit()) {
+            break;
+        }
+        numbers.push(word);
+        rest = after;
+    }
+
+    if !numbers.is_empty() {
+        format!("{label} {}", numbers.join("."))
+    } else if name.contains("4-5") || name.contains("4.5") {
+        // Names such as `claude-4.5-sonnet` put the version before the family.
+        format!("{label} 4.5")
+    } else if name.contains("4-6") || name.contains("4.6") {
+        format!("{label} 4.6")
+    } else {
+        label.to_string()
+    }
 }
 
 /// Render context percentage (used/limit)
@@ -305,4 +328,53 @@ pub fn render_burn_rate(input: &StatusInput) -> Option<String> {
     } else {
         format!("${:.2}/hr", rate)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::ModelInfo;
+
+    fn shown(id: Option<&str>, display_name: Option<&str>) -> Option<String> {
+        render_model(&StatusInput {
+            model: Some(ModelInfo {
+                id: id.map(String::from),
+                display_name: display_name.map(String::from),
+            }),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn the_version_comes_from_the_model_id() {
+        for (id, expected) in [
+            ("claude-opus-5-6", "Opus 5.6"),
+            ("claude-opus-5", "Opus 5"),
+            ("claude-sonnet-5", "Sonnet 5"),
+            ("claude-sonnet-5-20260101", "Sonnet 5"),
+            ("claude-opus-4-5-20251101", "Opus 4.5"),
+            ("claude-opus-4.6", "Opus 4.6"),
+            ("claude-sonnet-4-5[1m]", "Sonnet 4.5"),
+            ("claude-4.5-sonnet", "Sonnet 4.5"),
+            ("claude-4-6-opus", "Opus 4.6"),
+        ] {
+            assert_eq!(shown(Some(id), None).as_deref(), Some(expected), "{id}");
+        }
+    }
+
+    #[test]
+    fn no_version_is_invented() {
+        for (id, expected) in [
+            ("claude-3-opus-20240229", "Opus"),
+            ("claude-3-5-sonnet-20241022", "Sonnet"),
+            ("opus", "Opus"),
+            ("claude-haiku-4-5", "Haiku"),
+        ] {
+            assert_eq!(shown(Some(id), None).as_deref(), Some(expected), "{id}");
+        }
+        assert_eq!(
+            shown(Some("claude-opus-5"), Some("Zebra")).as_deref(),
+            Some("Zebra")
+        );
+    }
 }
